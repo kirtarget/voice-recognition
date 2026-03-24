@@ -36,6 +36,7 @@ class OverlayWindow:
         self._canvas: tk.Canvas | None = None
         self._glow_ids: list[int] = []   # [outer_ring, middle_ring]
         self._circle_id: int = 0
+        self._highlight_id: int = 0
         self._dot_ids: list[int] = []
         self._dot_angle: float = 0.0     # current rotation angle in radians
         self._dot_scale: float = 1.0     # current dot scale
@@ -207,16 +208,13 @@ class OverlayWindow:
 
         cx = cy = S.ORB_SIZE // 2
 
-        # Glow rings (outer → inner, drawn first so they appear behind)
-        outer_color = _lerp_color(self._TRANSPARENT, self._accent, 0.12)
-        mid_color = _lerp_color(self._TRANSPARENT, self._accent, 0.22)
-        r1 = S.ORB_RADIUS
-        r2 = 30
-        outer_id = canvas.create_oval(cx - r1, cy - r1, cx + r1, cy + r1,
-                                      fill=outer_color, outline="")
-        mid_id = canvas.create_oval(cx - r2, cy - r2, cx + r2, cy + r2,
-                                    fill=mid_color, outline="")
-        self._glow_ids = [outer_id, mid_id]
+        # Glow rings — 6 concentric rings from outermost to just outside the main circle
+        self._glow_ids = []
+        for r, a in zip(S.ORB_GLOW_RADII, S.ORB_GLOW_ALPHAS):
+            color = _lerp_color(self._TRANSPARENT, self._accent, a)
+            gid = canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
+                                     fill=color, outline="")
+            self._glow_ids.append(gid)
 
         # Main circle (spec calls for 1.5px outline but tkinter only accepts int — use width=2
         # which is the closest achievable value)
@@ -224,6 +222,16 @@ class OverlayWindow:
         self._circle_id = canvas.create_oval(
             cx - r, cy - r, cx + r, cy + r,
             fill=S.BG_DARK, outline=self._accent, width=2,
+        )
+
+        # Inner specular highlight — small white arc top-left, simulates curved glass
+        r_h = S.ORB_INNER_RADIUS - 4   # slightly inside main circle edge
+        self._highlight_id = canvas.create_arc(
+            cx - r_h, cy - r_h, cx + r_h, cy + r_h,
+            start=110, extent=60,
+            style="arc",
+            outline=_lerp_color(self._TRANSPARENT, "#FFFFFF", 0.25),
+            width=2,
         )
 
         # Orbital dots
@@ -274,10 +282,8 @@ class OverlayWindow:
             self._accent = _lerp_color(self._accent, self._target_accent, t_ease)
 
         # Update glow rings
-        outer_c = _lerp_color(self._TRANSPARENT, self._accent, 0.12)
-        mid_c = _lerp_color(self._TRANSPARENT, self._accent, 0.22)
-        self._canvas.itemconfig(self._glow_ids[0], fill=outer_c)
-        self._canvas.itemconfig(self._glow_ids[1], fill=mid_c)
+        for gid, a in zip(self._glow_ids, S.ORB_GLOW_ALPHAS):
+            self._canvas.itemconfig(gid, fill=_lerp_color(self._TRANSPARENT, self._accent, a))
 
         # Update main circle outline
         self._canvas.itemconfig(self._circle_id, outline=self._accent)
