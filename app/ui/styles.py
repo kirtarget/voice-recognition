@@ -1,49 +1,40 @@
 # macOS-inspired dark palette
 BG_DARK = "#1C1C1E"
 BG_SECONDARY = "#2C2C2E"
-BG_TERTIARY = "#3A3A3C"
 
 TEXT_PRIMARY = "#FFFFFF"
-TEXT_SECONDARY = "#8E8E93"
-TEXT_PLACEHOLDER = "#48484A"
+TEXT_DIM = "#48484A"          # used for incoming words before fade-in completes
 
 ACCENT_BLUE = "#007AFF"
-ACCENT_BLUE_LIGHT = "#5AC8FA"
 ACCENT_GREEN = "#30D158"
 ACCENT_RED = "#FF453A"
+ACCENT_GRAY = "#48484A"       # fade-in / initial frame
 
-BORDER_COLOR = "#38383A"
+# Orb window
+ORB_SIZE = 72                 # window width and height (square)
+ORB_RADIUS = 36               # half of ORB_SIZE — outer glow ring radius
+ORB_INNER_RADIUS = 24         # main circle radius
+ORB_ORBIT_RADIUS = 11         # radius of the dot orbital path
+ORB_DOT_SIZE = 4              # diameter of each orbital dot
+ORB_DOT_COUNT = 3
 
-# Overlay
-OVERLAY_WIDTH = 320
-OVERLAY_HEIGHT = 56
-OVERLAY_RADIUS = 28  # fully pill-shaped (must be OVERLAY_HEIGHT // 2)
-
-# Waveform
-BAR_COUNT = 20
-BAR_WIDTH = 4
-BAR_GAP = 3
-BAR_MIN_HEIGHT = 3
-BAR_MAX_HEIGHT = 32
-BAR_COLOR_TOP = ACCENT_BLUE
-BAR_COLOR_BOT = ACCENT_BLUE_LIGHT
-BAR_SENSITIVITY = 2.5      # RMS multiplier — higher = more reactive
-BAR_RMS_THRESHOLD = 0.005  # minimum RMS to trigger full animation
-
-# Text bubble
-BUBBLE_RADIUS = 12
-BUBBLE_PAD_X = 16
+# Bubble
+BUBBLE_RADIUS = 14
+BUBBLE_PAD_X = 14
 BUBBLE_PAD_Y = 10
-BUBBLE_GAP = 8      # gap between bubble bottom and pill top
+BUBBLE_GAP = 10               # gap between bubble bottom and orb top
+BUBBLE_MIN_W = 200
 BUBBLE_MAX_W = 480
 
 # Typography
-FONT_FAMILY = "Segoe UI"
-FONT_SIZE_NORMAL = 13
-FONT_SIZE_SMALL = 11
-FONT_SIZE_TITLE = 15
+FONT_FAMILY = "SF Pro Display"
+FONT_FAMILY_FALLBACK = "Segoe UI Variable"
+FONT_FAMILY_FALLBACK2 = "Segoe UI"
+FONT_SIZE_NORMAL = 14
 
 # Animation
 FADE_STEPS = 12
-FADE_INTERVAL_MS = 12  # ~80fps fade
-WAVE_INTERVAL_MS = 50  # waveform refresh rate
+FADE_INTERVAL_MS = 12          # ~80fps fade
+WAVE_INTERVAL_MS = 50          # orb dot animation tick
+WORD_FADE_STEPS = 10           # per-word color lerp steps
+WORD_FADE_INTERVAL_MS = 15     # ~67fps word fade
