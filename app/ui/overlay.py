@@ -2,7 +2,6 @@ import ctypes
 import ctypes.wintypes
 import math
 import queue
-import random
 import tkinter as tk
 import tkinter.font as tkfont
 from typing import Callable
@@ -14,39 +13,65 @@ from app.ui import styles as S
 
 class OverlayWindow:
     """
-    Pill-shaped equalizer overlay + animated text bubble above it.
+    Circular orb overlay + animated text bubble above it.
     Both windows use the #010203 transparentcolor trick for shaped windows.
     """
 
-    # Colour used as transparency key — must not appear in drawn UI
     _TRANSPARENT = "#010203"
+
+    # Accent color per state
+    _STATE_COLORS = {
+        "recording":    S.ACCENT_BLUE,
+        "transcribing": S.ACCENT_BLUE,
+        "success":      S.ACCENT_GREEN,
+        "error":        S.ACCENT_RED,
+    }
 
     def __init__(self, root: ctk.CTk, rms_queue: queue.Queue):
         self._root = root
         self._rms_queue = rms_queue
 
-        # Pill window
+        # Orb window
         self._window: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
-        self._bar_ids: list[int] = []
-        self._bar_heights = [float(S.BAR_MIN_HEIGHT)] * S.BAR_COUNT
-        self._bar_phases = [random.uniform(0, math.pi * 2) for _ in range(S.BAR_COUNT)]
-        self._bar_start_x: int = 0
-        self._bar_cy: int = 0
+        self._glow_ids: list[int] = []   # [outer_ring, middle_ring]
+        self._circle_id: int = 0
+        self._dot_ids: list[int] = []
+        self._dot_angle: float = 0.0     # current rotation angle in radians
+        self._dot_scale: float = 1.0     # current dot scale
         self._alpha = 0.0
         self._visible = False
         self._wave_job = None
         self._fade_job = None
         self._tick = 0
 
+        # Current accent color (lerped)
+        self._accent = S.ACCENT_GRAY
+        self._target_accent = S.ACCENT_GRAY
+        self._accent_lerp_step = 0
+        self._accent_lerp_total = S.FADE_STEPS
+
+        # Dot rotation speed (radians per tick)
+        self._dot_speed = 0.0
+        self._dot_rms_active = False  # whether to scale dots by RMS
+
         # Bubble window
         self._text_win: tk.Toplevel | None = None
         self._text_canvas: tk.Canvas | None = None
-        self._text_id: int = 0
         self._bubble_alpha: float = 0.0
         self._bubble_fade_job = None
         self._bubble_base_x: int = 0
         self._bubble_base_y: int = 0
+        self._bubble_w: int = 0
+        self._bubble_h: int = 0
+
+        # Word layout state
+        self._words: list[dict] = []   # [{id, color_step, x, y}]
+        self._font: tkfont.Font | None = None
+        self._line_h: int = 0
+        self._current_line_w: int = 0
+        self._current_line_y: int = 0
+        self._word_fade_jobs: list = []
 
     # ------------------------------------------------------------------ #
     # Public API (thread-safe)                                            #
@@ -58,8 +83,21 @@ class OverlayWindow:
     def hide(self, delay_ms: int = 800):
         self._root.after(delay_ms, self._do_hide)
 
+    def set_state(self, state: str):
+        """Change orb accent color and dot behavior. Call before set_status/replace_text."""
+        self._root.after(0, self._do_set_state, state)
+
     def set_status(self, text: str):
+        """Show a plain status message in the bubble (no per-word animation)."""
         self._root.after(0, self._do_set_status, text)
+
+    def append_text(self, words: str):
+        """Append words to bubble with per-word fade-in animation."""
+        self._root.after(0, self._do_append_text, words)
+
+    def replace_text(self, text: str):
+        """Clear bubble and redraw full text immediately at full brightness."""
+        self._root.after(0, self._do_replace_text, text)
 
     # ------------------------------------------------------------------ #
     # Internal — main thread only                                         #
@@ -72,6 +110,10 @@ class OverlayWindow:
         self._window.lift()
         self._visible = True
         self._alpha = 0.0
+        self._accent = S.ACCENT_GRAY
+        self._target_accent = S.ACCENT_GRAY
+        self._dot_speed = 0.0
+        self._dot_rms_active = False
         self._do_fade_in()
         self._schedule_wave()
 
@@ -80,29 +122,65 @@ class OverlayWindow:
         self._do_fade_out()
         self._hide_bubble()
 
+    def _do_set_state(self, state: str):
+        target = self._STATE_COLORS.get(state, S.ACCENT_GRAY)
+        self._target_accent = target
+        self._accent_lerp_step = 0
+        # Dot behavior
+        if state == "recording":
+            self._dot_speed = (2 * math.pi) / (360 / 60) * (S.WAVE_INTERVAL_MS / 1000)
+            self._dot_rms_active = True
+        elif state == "transcribing":
+            self._dot_speed = (2 * math.pi) / (360 / 30) * (S.WAVE_INTERVAL_MS / 1000)
+            self._dot_rms_active = False
+        else:  # success / error
+            self._dot_speed = 0.0
+            self._dot_rms_active = False
+
     def _do_set_status(self, text: str):
+        """Plain text — clear words and show with single create_text."""
+        self._clear_words()
         if text:
-            self._show_bubble(text)
+            self._ensure_bubble(text)
+            self._draw_plain_text(text)
+            self._fade_bubble_in()
         else:
             self._hide_bubble()
 
+    def _do_append_text(self, words: str):
+        for word in words.split():
+            self._append_word(word)
+        self._fade_bubble_in()
+
+    def _do_replace_text(self, text: str):
+        self._clear_words()
+        words = text.split()
+        if not words:
+            return
+        # Reset layout
+        self._current_line_w = S.BUBBLE_PAD_X
+        self._current_line_y = S.BUBBLE_PAD_Y
+        bw = self._bubble_w or S.BUBBLE_MIN_W
+        for word in words:
+            self._place_word(word, color=S.TEXT_PRIMARY, bw=bw)
+        self._fade_bubble_in()
+
     # ------------------------------------------------------------------ #
-    # Pill window construction                                            #
+    # Orb window construction                                             #
     # ------------------------------------------------------------------ #
 
-    def _pill_xy(self) -> tuple[int, int]:
-        """Compute pill top-left position using work area."""
+    def _orb_xy(self) -> tuple[int, int]:
         try:
             rect = ctypes.wintypes.RECT()
             ctypes.windll.user32.SystemParametersInfoW(48, 0, ctypes.byref(rect), 0)
             wa_w = rect.right - rect.left
-            x = rect.left + (wa_w - S.OVERLAY_WIDTH) // 2
-            y = rect.bottom - S.OVERLAY_HEIGHT - 12
+            x = rect.left + (wa_w - S.ORB_SIZE) // 2
+            y = rect.bottom - S.ORB_SIZE - 12
             return x, y
         except Exception:
             sw = self._root.winfo_screenwidth()
             sh = self._root.winfo_screenheight()
-            return (sw - S.OVERLAY_WIDTH) // 2, sh - S.OVERLAY_HEIGHT - 60
+            return (sw - S.ORB_SIZE) // 2, sh - S.ORB_SIZE - 60
 
     def _build_window(self):
         win = tk.Toplevel(self._root)
@@ -113,70 +191,71 @@ class OverlayWindow:
         win.resizable(False, False)
         win.wm_attributes("-transparentcolor", self._TRANSPARENT)
 
-        x, y = self._pill_xy()
-        win.geometry(f"{S.OVERLAY_WIDTH}x{S.OVERLAY_HEIGHT}+{x}+{y}")
+        x, y = self._orb_xy()
+        win.geometry(f"{S.ORB_SIZE}x{S.ORB_SIZE}+{x}+{y}")
 
         canvas = tk.Canvas(
             win,
-            width=S.OVERLAY_WIDTH,
-            height=S.OVERLAY_HEIGHT,
+            width=S.ORB_SIZE,
+            height=S.ORB_SIZE,
             bg=self._TRANSPARENT,
             highlightthickness=0,
             bd=0,
         )
         canvas.place(x=0, y=0)
 
-        self._draw_pill(canvas)
-        self._build_bars(canvas)
+        cx = cy = S.ORB_SIZE // 2
+
+        # Glow rings (outer → inner, drawn first so they appear behind)
+        outer_color = _lerp_color(self._TRANSPARENT, self._accent, 0.12)
+        mid_color = _lerp_color(self._TRANSPARENT, self._accent, 0.22)
+        r1 = S.ORB_RADIUS
+        r2 = 30
+        outer_id = canvas.create_oval(cx - r1, cy - r1, cx + r1, cy + r1,
+                                      fill=outer_color, outline="")
+        mid_id = canvas.create_oval(cx - r2, cy - r2, cx + r2, cy + r2,
+                                    fill=mid_color, outline="")
+        self._glow_ids = [outer_id, mid_id]
+
+        # Main circle (spec calls for 1.5px outline but tkinter only accepts int — use width=2
+        # which is the closest achievable value)
+        r = S.ORB_INNER_RADIUS
+        self._circle_id = canvas.create_oval(
+            cx - r, cy - r, cx + r, cy + r,
+            fill=S.BG_DARK, outline=self._accent, width=2,
+        )
+
+        # Orbital dots
+        self._dot_ids = []
+        for i in range(S.ORB_DOT_COUNT):
+            angle = (2 * math.pi / S.ORB_DOT_COUNT) * i
+            dx = cx + S.ORB_ORBIT_RADIUS * math.cos(angle)
+            dy = cy + S.ORB_ORBIT_RADIUS * math.sin(angle)
+            d = S.ORB_DOT_SIZE // 2
+            dot_id = canvas.create_oval(
+                dx - d, dy - d, dx + d, dy + d,
+                fill=self._accent, outline="",
+            )
+            self._dot_ids.append(dot_id)
 
         self._window = win
         self._canvas = canvas
 
-    def _draw_pill(self, canvas: tk.Canvas):
-        w, h, r = S.OVERLAY_WIDTH, S.OVERLAY_HEIGHT, S.OVERLAY_RADIUS
-        canvas.create_arc(0, 0, r * 2, h, start=90, extent=180,
-                          fill=S.BG_SECONDARY, outline=S.BORDER_COLOR)
-        canvas.create_arc(w - r * 2, 0, w, h, start=270, extent=180,
-                          fill=S.BG_SECONDARY, outline=S.BORDER_COLOR)
-        canvas.create_rectangle(r, 0, w - r, h,
-                                fill=S.BG_SECONDARY, outline="")
-        canvas.create_rectangle(r, 1, w - r, h - 1,
-                                fill=S.BG_SECONDARY, outline="")
-
-    def _build_bars(self, canvas: tk.Canvas):
-        total_w = S.BAR_COUNT * S.BAR_WIDTH + (S.BAR_COUNT - 1) * S.BAR_GAP
-        cx = S.OVERLAY_WIDTH // 2
-        cy = S.OVERLAY_HEIGHT // 2
-        start_x = cx - total_w // 2
-
-        self._bar_ids = []
-        self._bar_cy = cy
-        self._bar_start_x = start_x
-
-        for i in range(S.BAR_COUNT):
-            x0 = start_x + i * (S.BAR_WIDTH + S.BAR_GAP)
-            h = S.BAR_MIN_HEIGHT
-            rid = canvas.create_rectangle(
-                x0, cy - h // 2,
-                x0 + S.BAR_WIDTH, cy + h // 2,
-                fill=S.ACCENT_BLUE, outline="",
-            )
-            self._bar_ids.append(rid)
-
     # ------------------------------------------------------------------ #
-    # Waveform animation                                                  #
+    # Orb animation                                                       #
     # ------------------------------------------------------------------ #
 
     def _schedule_wave(self):
         if not self._visible:
             return
-        self._update_wave()
+        self._update_orb()
         self._wave_job = self._root.after(S.WAVE_INTERVAL_MS, self._schedule_wave)
 
-    def _update_wave(self):
-        if not self._canvas or not self._bar_ids:
+    def _update_orb(self):
+        if not self._canvas:
             return
 
+        # Drain RMS queue
         rms = 0.0
         try:
             while True:
@@ -184,34 +263,42 @@ class OverlayWindow:
         except queue.Empty:
             pass
 
-        boosted = min(rms * S.BAR_SENSITIVITY, 1.0)
-
         self._tick += 1
-        t = self._tick * 0.08
 
-        for i, rid in enumerate(self._bar_ids):
-            wave = (math.sin(t + self._bar_phases[i]) + 1) * 0.5
-            if boosted < S.BAR_RMS_THRESHOLD:
-                target = S.BAR_MIN_HEIGHT + wave * 4
-            else:
-                target = S.BAR_MIN_HEIGHT + boosted * (S.BAR_MAX_HEIGHT - S.BAR_MIN_HEIGHT) * (0.4 + wave * 0.6)
+        # Lerp accent color
+        if self._accent_lerp_step < self._accent_lerp_total:
+            self._accent_lerp_step += 1
+            t = self._accent_lerp_step / self._accent_lerp_total
+            t_ease = t * t * (3 - 2 * t)
+            self._accent = _lerp_color(self._accent, self._target_accent, t_ease)
 
-            target = max(S.BAR_MIN_HEIGHT, min(S.BAR_MAX_HEIGHT, target))
-            current = self._bar_heights[i]
-            self._bar_heights[i] = current + (target - current) * 0.35
+        # Update glow rings
+        outer_c = _lerp_color(self._TRANSPARENT, self._accent, 0.12)
+        mid_c = _lerp_color(self._TRANSPARENT, self._accent, 0.22)
+        self._canvas.itemconfig(self._glow_ids[0], fill=outer_c)
+        self._canvas.itemconfig(self._glow_ids[1], fill=mid_c)
 
-            h = int(self._bar_heights[i])
-            x0 = self._bar_start_x + i * (S.BAR_WIDTH + S.BAR_GAP)
-            cy = self._bar_cy
+        # Update main circle outline
+        self._canvas.itemconfig(self._circle_id, outline=self._accent)
 
-            brightness = min(boosted * 3, 1.0)
-            color = _lerp_color(S.ACCENT_BLUE, S.ACCENT_BLUE_LIGHT, brightness)
+        # Rotate + scale dots
+        self._dot_angle += self._dot_speed
+        cx = cy = S.ORB_SIZE // 2
 
-            self._canvas.coords(rid, x0, cy - h // 2, x0 + S.BAR_WIDTH, cy + h // 2)
-            self._canvas.itemconfig(rid, fill=color)
+        dot_scale = 1.0
+        if self._dot_rms_active:
+            dot_scale = 0.7 + min(rms * 3, 1.0) * 0.6   # 0.7–1.3
+
+        for i, dot_id in enumerate(self._dot_ids):
+            angle = self._dot_angle + (2 * math.pi / S.ORB_DOT_COUNT) * i
+            dx = cx + S.ORB_ORBIT_RADIUS * math.cos(angle)
+            dy = cy + S.ORB_ORBIT_RADIUS * math.sin(angle)
+            d = max(1, int((S.ORB_DOT_SIZE // 2) * dot_scale))
+            self._canvas.coords(dot_id, dx - d, dy - d, dx + d, dy + d)
+            self._canvas.itemconfig(dot_id, fill=self._accent)
 
     # ------------------------------------------------------------------ #
-    # Pill fade in / out                                                  #
+    # Orb fade in / out                                                   #
     # ------------------------------------------------------------------ #
 
     def _do_fade_in(self):
@@ -236,14 +323,12 @@ class OverlayWindow:
             if on_done:
                 on_done()
             return
-
         t = step / steps
         t_ease = t * t * (3 - 2 * t)
         alpha = start + (end - start) * t_ease
         self._alpha = alpha
         if self._window:
             self._window.wm_attributes("-alpha", alpha)
-
         self._fade_job = self._root.after(
             S.FADE_INTERVAL_MS,
             self._step_fade, start, end, steps, step + 1, on_done,
@@ -252,110 +337,226 @@ class OverlayWindow:
     def _on_hidden(self):
         if self._window:
             self._window.withdraw()
-        self._bar_heights = [float(S.BAR_MIN_HEIGHT)] * S.BAR_COUNT
+        self._dot_angle = 0.0
+        self._words.clear()
 
     # ------------------------------------------------------------------ #
     # Bubble window                                                       #
     # ------------------------------------------------------------------ #
 
-    def _bubble_position(self, bw: int, bh: int) -> tuple[int, int]:
-        """Center bubble horizontally above pill using work area (reliable)."""
-        px, py = self._pill_xy()
-        x = px + (S.OVERLAY_WIDTH - bw) // 2
-        y = py - bh - S.BUBBLE_GAP
+    def _bubble_xy(self, bw: int, bh: int) -> tuple[int, int]:
+        ox, oy = self._orb_xy()
+        x = ox + (S.ORB_SIZE - bw) // 2
+        y = oy - bh - S.BUBBLE_GAP
         return x, y
 
-    def _measure_bubble(self, text: str) -> tuple[int, int]:
-        """Return (width, height) for a bubble containing text."""
-        max_text_w = S.BUBBLE_MAX_W - 2 * S.BUBBLE_PAD_X
-        font = tkfont.Font(family=S.FONT_FAMILY, size=S.FONT_SIZE_NORMAL)
-        line_h = font.metrics("linespace")
+    def _ensure_font(self):
+        if self._font is None:
+            for family in (S.FONT_FAMILY, S.FONT_FAMILY_FALLBACK, S.FONT_FAMILY_FALLBACK2):
+                try:
+                    f = tkfont.Font(family=family, size=S.FONT_SIZE_NORMAL)
+                    f.measure("x")   # test availability
+                    self._font = f
+                    break
+                except Exception:
+                    continue
+            if self._font is None:
+                self._font = tkfont.Font(size=S.FONT_SIZE_NORMAL)
+            self._line_h = self._font.metrics("linespace")
 
-        # Word-wrap manually to count lines
-        words = text.split()
-        lines: list[str] = []
-        current: list[str] = []
-        current_w = 0
-        for word in words:
-            w = font.measure(word + " ")
-            if current_w + w > max_text_w and current:
-                lines.append(" ".join(current))
-                current = [word]
-                current_w = w
-            else:
-                current.append(word)
-                current_w += w
-        if current:
-            lines.append(" ".join(current))
-        if not lines:
-            lines = [text]
-
-        text_w = max(font.measure(ln) for ln in lines)
-        text_h = len(lines) * line_h
-
-        bw = max(S.OVERLAY_WIDTH, min(S.BUBBLE_MAX_W, text_w + 2 * S.BUBBLE_PAD_X))
-        bh = text_h + 2 * S.BUBBLE_PAD_Y
-        return bw, bh
-
-    def _show_bubble(self, text: str):
-        bw, bh = self._measure_bubble(text)
+    def _ensure_bubble(self, initial_text: str = ""):
+        """Create bubble window if not present; compute initial size."""
+        self._ensure_font()
+        bw, bh = self._measure_bubble(initial_text)
+        bw = max(S.BUBBLE_MIN_W, bw)
 
         if self._text_win is None or not self._text_win.winfo_exists():
-            self._build_bubble(text, bw, bh)
-        else:
-            self._text_canvas.itemconfig(self._text_id, text=text)
-            bx, by = self._bubble_position(bw, bh)
+            bx, by = self._bubble_xy(bw, bh)
             self._bubble_base_x = bx
             self._bubble_base_y = by
-            self._text_win.geometry(f"{bw}x{bh}+{bx}+{by}")
+            self._bubble_w = bw
+            self._bubble_h = bh
 
+            win = tk.Toplevel(self._root)
+            win.overrideredirect(True)
+            win.wm_attributes("-topmost", True)
+            win.wm_attributes("-alpha", 0.0)
+            win.configure(bg=self._TRANSPARENT)
+            win.wm_attributes("-transparentcolor", self._TRANSPARENT)
+            win.geometry(f"{bw}x{bh}+{bx}+{by + 8}")
+
+            canvas = tk.Canvas(
+                win, width=bw, height=bh,
+                bg=self._TRANSPARENT, highlightthickness=0, bd=0,
+            )
+            canvas.place(x=0, y=0)
+            self._draw_bubble_bg(canvas, bw, bh)
+
+            self._text_win = win
+            self._text_canvas = canvas
+            self._bubble_alpha = 0.0
+            # Reset layout cursor
+            self._words = []
+            self._current_line_w = S.BUBBLE_PAD_X
+            self._current_line_y = S.BUBBLE_PAD_Y
+        else:
+            # Grow window if needed (grow-only)
+            if bw > self._bubble_w or bh > self._bubble_h:
+                new_w = max(self._bubble_w, bw)
+                new_h = max(self._bubble_h, bh)
+                self._resize_bubble(new_w, new_h)
+
+    def _measure_bubble(self, text: str) -> tuple[int, int]:
+        self._ensure_font()
+        if not text:
+            return S.BUBBLE_MIN_W, self._line_h + 2 * S.BUBBLE_PAD_Y
+        max_text_w = S.BUBBLE_MAX_W - 2 * S.BUBBLE_PAD_X
+        words = text.split()
+        lines = 1
+        line_w = 0
+        for word in words:
+            w = self._font.measure(word + " ")
+            if line_w + w > max_text_w and line_w > 0:
+                lines += 1
+                line_w = w
+            else:
+                line_w += w
+        text_w = min(S.BUBBLE_MAX_W, max(S.BUBBLE_MIN_W, line_w + 2 * S.BUBBLE_PAD_X))
+        bh = lines * self._line_h + 2 * S.BUBBLE_PAD_Y
+        return text_w, bh
+
+    def _draw_bubble_bg(self, canvas: tk.Canvas, w: int, h: int):
+        r = S.BUBBLE_RADIUS
+        # Approximate rgba(28,28,30,0.92) using lerp from transparency key
+        fill = _lerp_color(self._TRANSPARENT, "#1C1C1E", 0.92)
+        # Border color: lerp white at 10% from dark bg
+        border = _lerp_color("#1C1C1E", "#FFFFFF", 0.10)
+        # Draw filled rounded rect (fill)
+        canvas.create_arc(0, 0, r*2, r*2, start=90, extent=90, fill=fill, outline=fill)
+        canvas.create_arc(w-r*2, 0, w, r*2, start=0, extent=90, fill=fill, outline=fill)
+        canvas.create_arc(w-r*2, h-r*2, w, h, start=270, extent=90, fill=fill, outline=fill)
+        canvas.create_arc(0, h-r*2, r*2, h, start=180, extent=90, fill=fill, outline=fill)
+        canvas.create_rectangle(r, 0, w-r, h, fill=fill, outline="")
+        canvas.create_rectangle(0, r, w, h-r, fill=fill, outline="")
+        # Draw border (slightly lighter arcs on top)
+        canvas.create_arc(0, 0, r*2, r*2, start=90, extent=90, style="arc", outline=border)
+        canvas.create_arc(w-r*2, 0, w, r*2, start=0, extent=90, style="arc", outline=border)
+        canvas.create_arc(w-r*2, h-r*2, w, h, start=270, extent=90, style="arc", outline=border)
+        canvas.create_arc(0, h-r*2, r*2, h, start=180, extent=90, style="arc", outline=border)
+        canvas.create_line(r, 0, w-r, 0, fill=border)
+        canvas.create_line(r, h, w-r, h, fill=border)
+        canvas.create_line(0, r, 0, h-r, fill=border)
+        canvas.create_line(w, r, w, h-r, fill=border)
+
+    def _resize_bubble(self, new_w: int, new_h: int):
+        if not self._text_win or not self._text_win.winfo_exists():
+            return
+        old_h = self._bubble_h
+        self._bubble_w = new_w
+        self._bubble_h = new_h
+        dy = new_h - old_h
+        self._bubble_base_y -= dy
+        self._text_win.geometry(f"{new_w}x{new_h}+{self._bubble_base_x}+{self._bubble_base_y}")
+        # Redraw bg on resized canvas
+        self._text_canvas.config(width=new_w, height=new_h)
+        self._draw_bubble_bg(self._text_canvas, new_w, new_h)
+
+    # ------------------------------------------------------------------ #
+    # Word layout                                                         #
+    # ------------------------------------------------------------------ #
+
+    def _place_word(self, word: str, color: str, bw: int):
+        """Place one word on canvas at current cursor position."""
+        self._ensure_font()
+        max_text_w = bw - 2 * S.BUBBLE_PAD_X
+        word_w = self._font.measure(word + " ")
+
+        if self._current_line_w + word_w > S.BUBBLE_PAD_X + max_text_w and \
+                self._current_line_w > S.BUBBLE_PAD_X:
+            # Wrap to next line
+            self._current_line_y += self._line_h
+            self._current_line_w = S.BUBBLE_PAD_X
+            # Grow bubble upward if needed
+            needed_h = self._current_line_y + self._line_h + S.BUBBLE_PAD_Y
+            if needed_h > self._bubble_h:
+                self._resize_bubble(self._bubble_w, needed_h)
+
+        x = self._current_line_w
+        y = self._current_line_y
+        tid = self._text_canvas.create_text(
+            x, y,
+            text=word,
+            fill=color,
+            font=self._font,
+            anchor="nw",
+        )
+        self._words.append({"id": tid, "step": 0})
+        self._current_line_w += word_w
+
+    def _append_word(self, word: str):
+        """Append word with dim color, start fade-in."""
+        if not self._text_win or not self._text_win.winfo_exists():
+            self._ensure_bubble("")
+        bw = self._bubble_w or S.BUBBLE_MIN_W
+        self._place_word(word, S.TEXT_DIM, bw)
+        idx = len(self._words) - 1
+        self._animate_word_fade(idx)
+
+    def _animate_word_fade(self, idx: int, step: int = 0):
+        if idx >= len(self._words):
+            return
+        entry = self._words[idx]
+        if step >= S.WORD_FADE_STEPS:
+            if self._text_canvas:
+                self._text_canvas.itemconfig(entry["id"], fill=S.TEXT_PRIMARY)
+            return
+        t = step / S.WORD_FADE_STEPS
+        color = _lerp_color(S.TEXT_DIM, S.TEXT_PRIMARY, t)
+        if self._text_canvas:
+            self._text_canvas.itemconfig(entry["id"], fill=color)
+        job = self._root.after(
+            S.WORD_FADE_INTERVAL_MS,
+            self._animate_word_fade, idx, step + 1,
+        )
+        self._word_fade_jobs.append(job)
+
+    def _clear_words(self):
+        for job in self._word_fade_jobs:
+            self._root.after_cancel(job)
+        self._word_fade_jobs.clear()
+        if self._text_canvas:
+            for entry in self._words:
+                self._text_canvas.delete(entry["id"])
+        self._words.clear()
+        self._current_line_w = S.BUBBLE_PAD_X
+        self._current_line_y = S.BUBBLE_PAD_Y
+
+    def _draw_plain_text(self, text: str):
+        """Draw text as a single create_text item (for status messages)."""
+        if not self._text_canvas:
+            return
+        bw = self._bubble_w or S.BUBBLE_MIN_W
+        tid = self._text_canvas.create_text(
+            S.BUBBLE_PAD_X, S.BUBBLE_PAD_Y,
+            text=text,
+            fill=S.TEXT_PRIMARY,
+            font=self._font,
+            anchor="nw",
+            width=bw - 2 * S.BUBBLE_PAD_X,
+        )
+        self._words.append({"id": tid, "step": S.WORD_FADE_STEPS})
+
+    # ------------------------------------------------------------------ #
+    # Bubble fade                                                         #
+    # ------------------------------------------------------------------ #
+
+    def _fade_bubble_in(self):
+        if not self._text_win or not self._text_win.winfo_exists():
+            return
         if self._bubble_fade_job:
             self._root.after_cancel(self._bubble_fade_job)
             self._bubble_fade_job = None
         self._step_bubble_fade(self._bubble_alpha, 1.0, S.FADE_STEPS)
-
-    def _build_bubble(self, text: str, bw: int, bh: int):
-        bx, by = self._bubble_position(bw, bh)
-        self._bubble_base_x = bx
-        self._bubble_base_y = by
-
-        win = tk.Toplevel(self._root)
-        win.overrideredirect(True)
-        win.wm_attributes("-topmost", True)
-        win.wm_attributes("-alpha", 0.0)
-        win.configure(bg=self._TRANSPARENT)
-        win.wm_attributes("-transparentcolor", self._TRANSPARENT)
-        win.geometry(f"{bw}x{bh}+{bx}+{by + 8}")  # start 8px lower for slide
-
-        canvas = tk.Canvas(
-            win, width=bw, height=bh,
-            bg=self._TRANSPARENT, highlightthickness=0, bd=0,
-        )
-        canvas.place(x=0, y=0)
-        self._draw_bubble(canvas, bw, bh)
-
-        tid = canvas.create_text(
-            S.BUBBLE_PAD_X, S.BUBBLE_PAD_Y,
-            text=text,
-            fill=S.TEXT_PRIMARY,
-            font=(S.FONT_FAMILY, S.FONT_SIZE_NORMAL),
-            anchor="nw",
-            width=bw - 2 * S.BUBBLE_PAD_X,
-        )
-        self._text_win = win
-        self._text_canvas = canvas
-        self._text_id = tid
-        self._bubble_alpha = 0.0
-
-    def _draw_bubble(self, canvas: tk.Canvas, w: int, h: int):
-        r = S.BUBBLE_RADIUS
-        c = S.BG_SECONDARY
-        canvas.create_arc(0, 0, r * 2, r * 2, start=90, extent=90, fill=c, outline=c)
-        canvas.create_arc(w - r * 2, 0, w, r * 2, start=0, extent=90, fill=c, outline=c)
-        canvas.create_arc(w - r * 2, h - r * 2, w, h, start=270, extent=90, fill=c, outline=c)
-        canvas.create_arc(0, h - r * 2, r * 2, h, start=180, extent=90, fill=c, outline=c)
-        canvas.create_rectangle(r, 0, w - r, h, fill=c, outline="")
-        canvas.create_rectangle(0, r, w, h - r, fill=c, outline="")
 
     def _hide_bubble(self):
         if self._text_win is None or not self._text_win.winfo_exists():
@@ -383,7 +584,6 @@ class OverlayWindow:
 
         if self._text_win and self._text_win.winfo_exists():
             self._text_win.wm_attributes("-alpha", alpha)
-            # Slide up while fading in
             if end > start:
                 slide = int(8 * (1 - t_ease))
                 self._text_win.geometry(
@@ -400,8 +600,12 @@ class OverlayWindow:
             self._text_win.destroy()
         self._text_win = None
         self._text_canvas = None
-        self._text_id = 0
         self._bubble_alpha = 0.0
+        self._bubble_w = 0
+        self._bubble_h = 0
+        self._words.clear()
+        self._current_line_w = S.BUBBLE_PAD_X
+        self._current_line_y = S.BUBBLE_PAD_Y
 
 
 def _lerp_color(c1: str, c2: str, t: float) -> str:
@@ -410,4 +614,5 @@ def _lerp_color(c1: str, c2: str, t: float) -> str:
         return int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16)
     r1, g1, b1 = parse(c1)
     r2, g2, b2 = parse(c2)
+    t = max(0.0, min(1.0, t))
     return f"#{int(r1+(r2-r1)*t):02x}{int(g1+(g2-g1)*t):02x}{int(b1+(b2-b1)*t):02x}"
