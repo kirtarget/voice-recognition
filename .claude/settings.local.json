@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Skill(update-config)",
+      "Skill(update-config:*)",
+      "Bash(ls /c/Users/sheld/OneDrive/Documents/code/voice-recognition/.venv/Lib/site-packages/win32/win32*.pyd)",
+      "Bash(python -c \"import sys; print\\(sys.version\\)\")",
+      "Skill(gsd:debug)",
+      "Skill(gsd:debug:*)"
+    ]
+  }
+}

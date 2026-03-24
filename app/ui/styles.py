@@ -1,0 +1,49 @@
+# macOS-inspired dark palette
+BG_DARK = "#1C1C1E"
+BG_SECONDARY = "#2C2C2E"
+BG_TERTIARY = "#3A3A3C"
+
+TEXT_PRIMARY = "#FFFFFF"
+TEXT_SECONDARY = "#8E8E93"
+TEXT_PLACEHOLDER = "#48484A"
+
+ACCENT_BLUE = "#007AFF"
+ACCENT_BLUE_LIGHT = "#5AC8FA"
+ACCENT_GREEN = "#30D158"
+ACCENT_RED = "#FF453A"
+
+BORDER_COLOR = "#38383A"
+
+# Overlay
+OVERLAY_WIDTH = 320
+OVERLAY_HEIGHT = 56
+OVERLAY_RADIUS = 28  # fully pill-shaped (must be OVERLAY_HEIGHT // 2)
+
+# Waveform
+BAR_COUNT = 20
+BAR_WIDTH = 4
+BAR_GAP = 3
+BAR_MIN_HEIGHT = 3
+BAR_MAX_HEIGHT = 32
+BAR_COLOR_TOP = ACCENT_BLUE
+BAR_COLOR_BOT = ACCENT_BLUE_LIGHT
+BAR_SENSITIVITY = 2.5      # RMS multiplier — higher = more reactive
+BAR_RMS_THRESHOLD = 0.005  # minimum RMS to trigger full animation
+
+# Text bubble
+BUBBLE_RADIUS = 12
+BUBBLE_PAD_X = 16
+BUBBLE_PAD_Y = 10
+BUBBLE_GAP = 8      # gap between bubble bottom and pill top
+BUBBLE_MAX_W = 480
+
+# Typography
+FONT_FAMILY = "Segoe UI"
+FONT_SIZE_NORMAL = 13
+FONT_SIZE_SMALL = 11
+FONT_SIZE_TITLE = 15
+
+# Animation
+FADE_STEPS = 12
+FADE_INTERVAL_MS = 12  # ~80fps fade
+WAVE_INTERVAL_MS = 50  # waveform refresh rate
