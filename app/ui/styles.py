@@ -38,3 +38,9 @@ FADE_INTERVAL_MS = 12          # ~80fps fade
 WAVE_INTERVAL_MS = 50          # orb dot animation tick
 WORD_FADE_STEPS = 10           # per-word color lerp steps
 WORD_FADE_INTERVAL_MS = 15     # ~67fps word fade
+
+# Settings window compat
+FONT_SIZE_TITLE = 18           # title font size
+FONT_SIZE_SMALL = 11           # small button/label font size
+BG_TERTIARY = "#1C1C1E"        # tertiary background for buttons (slightly darker than BG_SECONDARY)
+TEXT_SECONDARY = "#8E8E93"     # secondary text color for labels
