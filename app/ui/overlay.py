@@ -64,7 +64,8 @@ def _apply_dwm_rounded_corners(hwnd: int) -> None:
 class OverlayWindow:
     """
     Circular orb overlay + animated text bubble above it.
-    Both windows use the #010203 transparentcolor trick for shaped windows.
+    The orb uses the #010203 transparentcolor chroma-key trick for shaping.
+    The bubble uses Windows Acrylic blur (SetWindowCompositionAttribute) for frosted glass.
     """
 
     _TRANSPARENT = "#010203"
@@ -84,7 +85,7 @@ class OverlayWindow:
         # Orb window
         self._window: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
-        self._glow_ids: list[int] = []   # [outer_ring, middle_ring]
+        self._glow_ids: list[int] = []   # 6 concentric rings, outermost first
         self._circle_id: int = 0
         self._highlight_id: int = 0
         self._dot_ids: list[int] = []
@@ -440,9 +441,12 @@ class OverlayWindow:
             win.wm_attributes("-alpha", 0.0)
             win.configure(bg="#1C1C1E")          # matches acrylic tint — no chroma-key needed
             win.geometry(f"{bw}x{bh}+{bx}+{by + 8}")
-            # Apply acrylic and rounded corners after window is mapped
+            # Apply acrylic and rounded corners after window is mapped.
+            # On Windows, winfo_id() returns the child HWND; GetParent gives the top-level.
             win.update_idletasks()
-            hwnd = win.winfo_id()
+            hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+            if not hwnd:
+                hwnd = win.winfo_id()
             _apply_acrylic(hwnd)
             _apply_dwm_rounded_corners(hwnd)
 
