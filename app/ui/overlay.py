@@ -11,6 +11,56 @@ import customtkinter as ctk
 from app.ui import styles as S
 
 
+class _AccentPolicy(ctypes.Structure):
+    _fields_ = [
+        ("AccentState",   ctypes.c_uint),
+        ("AccentFlags",   ctypes.c_uint),
+        ("GradientColor", ctypes.c_uint),
+        ("AnimationId",   ctypes.c_uint),
+    ]
+
+
+class _WinCompAttrData(ctypes.Structure):
+    _fields_ = [
+        ("Attribute",  ctypes.c_uint),
+        ("Data",       ctypes.c_void_p),
+        ("SizeOfData", ctypes.c_size_t),
+    ]
+
+
+def _apply_acrylic(hwnd: int, tint_aabbggrr: int = 0xCC1C1C1E) -> bool:
+    """Apply Windows Acrylic blur-behind to a window. Returns True on success."""
+    try:
+        policy = _AccentPolicy()
+        policy.AccentState   = 4        # ACCENT_ENABLE_ACRYLICBLURBEHIND
+        policy.AccentFlags   = 0
+        policy.GradientColor = tint_aabbggrr  # AABBGGRR: alpha=0xCC, dark tint
+        policy.AnimationId   = 0
+
+        data = _WinCompAttrData()
+        data.Attribute   = 19           # WCA_ACCENT_POLICY
+        data.Data        = ctypes.cast(ctypes.byref(policy), ctypes.c_void_p)
+        data.SizeOfData  = ctypes.sizeof(policy)
+
+        ctypes.windll.user32.SetWindowCompositionAttribute(hwnd, ctypes.byref(data))
+        return True
+    except Exception:
+        return False
+
+
+def _apply_dwm_rounded_corners(hwnd: int) -> None:
+    """Apply DWM rounded corners on Windows 11 (build >= 22000). Silent no-op elsewhere."""
+    try:
+        DWMWCP_ROUND = ctypes.c_int(2)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, 33,  # DWMWA_WINDOW_CORNER_PREFERENCE
+            ctypes.byref(DWMWCP_ROUND),
+            ctypes.sizeof(DWMWCP_ROUND),
+        )
+    except Exception:
+        pass
+
+
 class OverlayWindow:
     """
     Circular orb overlay + animated text bubble above it.
@@ -388,13 +438,17 @@ class OverlayWindow:
             win.overrideredirect(True)
             win.wm_attributes("-topmost", True)
             win.wm_attributes("-alpha", 0.0)
-            win.configure(bg=self._TRANSPARENT)
-            win.wm_attributes("-transparentcolor", self._TRANSPARENT)
+            win.configure(bg="#1C1C1E")          # matches acrylic tint — no chroma-key needed
             win.geometry(f"{bw}x{bh}+{bx}+{by + 8}")
+            # Apply acrylic and rounded corners after window is mapped
+            win.update_idletasks()
+            hwnd = win.winfo_id()
+            _apply_acrylic(hwnd)
+            _apply_dwm_rounded_corners(hwnd)
 
             canvas = tk.Canvas(
                 win, width=bw, height=bh,
-                bg=self._TRANSPARENT, highlightthickness=0, bd=0,
+                bg="#1C1C1E", highlightthickness=0, bd=0,
             )
             canvas.place(x=0, y=0)
             self._draw_bubble_bg(canvas, bw, bh)
@@ -434,18 +488,8 @@ class OverlayWindow:
 
     def _draw_bubble_bg(self, canvas: tk.Canvas, w: int, h: int):
         r = S.BUBBLE_RADIUS
-        # Approximate rgba(28,28,30,0.92) using lerp from transparency key
-        fill = _lerp_color(self._TRANSPARENT, "#1C1C1E", 0.92)
-        # Border color: lerp white at 10% from dark bg
-        border = _lerp_color("#1C1C1E", "#FFFFFF", 0.10)
-        # Draw filled rounded rect (fill)
-        canvas.create_arc(0, 0, r*2, r*2, start=90, extent=90, fill=fill, outline=fill)
-        canvas.create_arc(w-r*2, 0, w, r*2, start=0, extent=90, fill=fill, outline=fill)
-        canvas.create_arc(w-r*2, h-r*2, w, h, start=270, extent=90, fill=fill, outline=fill)
-        canvas.create_arc(0, h-r*2, r*2, h, start=180, extent=90, fill=fill, outline=fill)
-        canvas.create_rectangle(r, 0, w-r, h, fill=fill, outline="")
-        canvas.create_rectangle(0, r, w, h-r, fill=fill, outline="")
-        # Draw border (slightly lighter arcs on top)
+        # Thin border only — acrylic handles the background fill
+        border = _lerp_color("#1C1C1E", "#FFFFFF", 0.12)
         canvas.create_arc(0, 0, r*2, r*2, start=90, extent=90, style="arc", outline=border)
         canvas.create_arc(w-r*2, 0, w, r*2, start=0, extent=90, style="arc", outline=border)
         canvas.create_arc(w-r*2, h-r*2, w, h, start=270, extent=90, style="arc", outline=border)
