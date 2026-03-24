@@ -121,3 +121,41 @@ class Transcriber:
 
         text = _remove_fillers(text)
         return text
+
+    def transcribe_stream(self, audio_bytes: bytes) -> str:
+        """Fast partial transcription for real-time streaming preview."""
+        if not audio_bytes:
+            return ""
+
+        # Lock is held only to safely read the model reference — matches the
+        # existing transcribe() pattern. Inference runs outside the lock.
+        with self._model_lock:
+            model = self._model
+
+        if model is None:
+            return ""
+
+        language = self._config.get("language", "ru")
+        audio_file = io.BytesIO(audio_bytes)
+
+        try:
+            segments, _info = model.transcribe(
+                audio_file,
+                language=language,
+                vad_filter=True,
+                vad_parameters={
+                    "min_silence_duration_ms": 400,
+                    "speech_pad_ms": 200,
+                    "threshold": 0.4,
+                },
+                word_timestamps=False,
+                beam_size=1,
+                best_of=1,
+                temperature=0.0,
+                condition_on_previous_text=False,
+            )
+            text = " ".join(seg.text.strip() for seg in segments)
+        except Exception:
+            return ""
+
+        return _remove_fillers(text)
