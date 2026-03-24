@@ -1,9 +1,53 @@
-.venv/
+# Python
 __pycache__/
 *.py[cod]
+*.pyo
+*.pyd
 *.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+.venv_fresh/
+venv/
+env/
+
+# Environment & secrets
 .env
+.env.*
+
+# Logs
 *.log
+
+# App user data
 ~/.voice_recognition/
-.superpowers/
+
+# IDE
+.vscode/
+.idea/
+*.suo
+*.user
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Node (leftover)
 node_modules/
+package.json
+package-lock.json
+
+# Test cache
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Internal tooling (not part of the project)
+.claude/
+.planning/
+assets/superpowers/
+docs/superpowers/
