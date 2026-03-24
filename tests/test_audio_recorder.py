@@ -2,7 +2,6 @@ import io
 import wave
 import threading
 import numpy as np
-import pytest
 
 from app.config import Config
 from app.audio_recorder import AudioRecorder, SAMPLE_RATE, CHANNELS
