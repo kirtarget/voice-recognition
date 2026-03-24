@@ -82,6 +82,23 @@ class AudioRecorder:
             wf.writeframes(audio.tobytes())
         return buf.getvalue()
 
+    def get_partial_audio(self) -> bytes:
+        """Return WAV-encoded copy of audio captured so far (non-destructive)."""
+        with self._lock:
+            frames = list(self._frames)
+
+        if not frames:
+            return b""
+
+        audio = np.concatenate(frames).astype(np.int16)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(CHANNELS)
+            wf.setsampwidth(2)
+            wf.setframerate(SAMPLE_RATE)
+            wf.writeframes(audio.tobytes())
+        return buf.getvalue()
+
     @staticmethod
     def list_devices() -> list[dict]:
         """Return list of input devices for settings UI."""
