@@ -14,9 +14,9 @@ ACCENT_GRAY = "#48484A"       # fade-in / initial frame
 ORB_SIZE = 72                 # window width and height (square)
 ORB_RADIUS = 36               # half of ORB_SIZE — outer glow ring radius
 ORB_INNER_RADIUS = 24         # main circle radius
-ORB_ORBIT_RADIUS = 11         # radius of the dot orbital path
-ORB_DOT_SIZE = 4              # diameter of each orbital dot
-ORB_DOT_COUNT = 3
+ORB_PING_MAX_R = 34           # max radius of expanding ping rings
+ORB_PULSE_AMP = 2             # breathing amplitude in pixels
+ORB_PULSE_SPEED = 0.16        # radians per tick (~2s period at 50ms/tick)
 
 # Glow rings — listed outermost first, parallel lists (radius, fill alpha)
 ORB_GLOW_RADII  = [36, 34, 32, 30, 28, 26]   # outer → inner
@@ -40,8 +40,8 @@ FONT_SIZE_NORMAL = 14
 FADE_STEPS = 12
 FADE_INTERVAL_MS = 12          # ~80fps fade
 WAVE_INTERVAL_MS = 50          # orb dot animation tick
-WORD_FADE_STEPS = 10           # per-word color lerp steps
-WORD_FADE_INTERVAL_MS = 15     # ~67fps word fade
+WORD_FADE_STEPS = 4            # per-word color lerp steps
+WORD_FADE_INTERVAL_MS = 12     # word fade (~48ms total per word)
 
 # Settings window compat
 FONT_SIZE_TITLE = 18           # title font size

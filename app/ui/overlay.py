@@ -86,11 +86,10 @@ class OverlayWindow:
         self._window: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
         self._glow_ids: list[int] = []   # 6 concentric rings, outermost first
-        self._circle_id: int = 0
-        self._highlight_id: int = 0
-        self._dot_ids: list[int] = []
-        self._dot_angle: float = 0.0     # current rotation angle in radians
-        self._dot_scale: float = 1.0     # current dot scale
+        self._gradient_ids: list[int] = [] # 4 concentric fills: accent→white
+        self._ping_ids: list[int] = []     # 2 expanding ring outlines
+        self._circle_id: int = 0           # kept for compat (= gradient_ids[0])
+        self._highlight_id: int = 0        # unused
         self._alpha = 0.0
         self._visible = False
         self._wave_job = None
@@ -103,9 +102,12 @@ class OverlayWindow:
         self._accent_lerp_step = 0
         self._accent_lerp_total = S.FADE_STEPS
 
-        # Dot rotation speed (radians per tick)
-        self._dot_speed = 0.0
-        self._dot_rms_active = False  # whether to scale dots by RMS
+        # Ping + pulse state
+        self._ping_phases: list[float] = [0.0, 0.5]  # normalized [0,1) per ring
+        self._ping_active: bool = False
+        self._ping_speed: float = 0.0
+        self._pulse_t: float = 0.0
+        self._rms_active: bool = False
 
         # Bubble window
         self._text_win: tk.Toplevel | None = None
@@ -164,8 +166,10 @@ class OverlayWindow:
         self._alpha = 0.0
         self._accent = S.ACCENT_GRAY
         self._target_accent = S.ACCENT_GRAY
-        self._dot_speed = 0.0
-        self._dot_rms_active = False
+        self._ping_phases = [0.0, 0.5]
+        self._pulse_t = 0.0
+        self._ping_active = False
+        self._rms_active = False
         self._do_fade_in()
         self._schedule_wave()
 
@@ -178,16 +182,18 @@ class OverlayWindow:
         target = self._STATE_COLORS.get(state, S.ACCENT_GRAY)
         self._target_accent = target
         self._accent_lerp_step = 0
-        # Dot behavior
+        # Ping + pulse behavior
         if state == "recording":
-            self._dot_speed = (2 * math.pi) / (360 / 60) * (S.WAVE_INTERVAL_MS / 1000)
-            self._dot_rms_active = True
+            self._ping_active = True
+            self._ping_speed = 1.0 / 30.0   # ~1.5s period (30 ticks × 50ms)
+            self._rms_active = True
         elif state == "transcribing":
-            self._dot_speed = (2 * math.pi) / (360 / 30) * (S.WAVE_INTERVAL_MS / 1000)
-            self._dot_rms_active = False
+            self._ping_active = True
+            self._ping_speed = 1.0 / 60.0   # ~3s period
+            self._rms_active = False
         else:  # success / error
-            self._dot_speed = 0.0
-            self._dot_rms_active = False
+            self._ping_active = False
+            self._rms_active = False
 
     def _do_set_status(self, text: str):
         """Plain text — clear words and show with single create_text."""
@@ -267,36 +273,26 @@ class OverlayWindow:
                                      fill=color, outline="")
             self._glow_ids.append(gid)
 
-        # Main circle (spec calls for 1.5px outline but tkinter only accepts int — use width=2
-        # which is the closest achievable value)
-        r = S.ORB_INNER_RADIUS
-        self._circle_id = canvas.create_oval(
-            cx - r, cy - r, cx + r, cy + r,
-            fill=S.BG_DARK, outline=self._accent, width=2,
-        )
-
-        # Inner specular highlight — small white arc top-left, simulates curved glass
-        r_h = S.ORB_INNER_RADIUS - 4   # slightly inside main circle edge
-        self._highlight_id = canvas.create_arc(
-            cx - r_h, cy - r_h, cx + r_h, cy + r_h,
-            start=110, extent=60,
-            style="arc",
-            outline=_lerp_color(self._TRANSPARENT, "#FFFFFF", 0.25),
-            width=2,
-        )
-
-        # Orbital dots
-        self._dot_ids = []
-        for i in range(S.ORB_DOT_COUNT):
-            angle = (2 * math.pi / S.ORB_DOT_COUNT) * i
-            dx = cx + S.ORB_ORBIT_RADIUS * math.cos(angle)
-            dy = cy + S.ORB_ORBIT_RADIUS * math.sin(angle)
-            d = S.ORB_DOT_SIZE // 2
-            dot_id = canvas.create_oval(
-                dx - d, dy - d, dx + d, dy + d,
-                fill=self._accent, outline="",
+        # Ping rings — two expanding outlines, start at main circle radius
+        self._ping_ids = []
+        r_inner = S.ORB_INNER_RADIUS
+        for _ in range(2):
+            pid = canvas.create_oval(
+                cx - r_inner, cy - r_inner, cx + r_inner, cy + r_inner,
+                outline="", fill="", width=2,
             )
-            self._dot_ids.append(dot_id)
+            self._ping_ids.append(pid)
+
+        # Gradient main circle — 4 concentric fills from accent (outer) to near-white (inner)
+        _GRAD_RADII  = [S.ORB_INNER_RADIUS, 18, 12, 7]
+        _GRAD_WHITES = [0.0, 0.25, 0.55, 0.85]
+        self._gradient_ids = []
+        for r_g, a_w in zip(_GRAD_RADII, _GRAD_WHITES):
+            fill = _lerp_color(self._accent, "#FFFFFF", a_w)
+            gid = canvas.create_oval(cx - r_g, cy - r_g, cx + r_g, cy + r_g,
+                                     fill=fill, outline="")
+            self._gradient_ids.append(gid)
+        self._circle_id = self._gradient_ids[0]  # compat alias
 
         self._window = win
         self._canvas = canvas
@@ -336,24 +332,39 @@ class OverlayWindow:
         for gid, a in zip(self._glow_ids, S.ORB_GLOW_ALPHAS):
             self._canvas.itemconfig(gid, fill=_lerp_color(self._TRANSPARENT, self._accent, a))
 
-        # Update main circle outline
-        self._canvas.itemconfig(self._circle_id, outline=self._accent)
-
-        # Rotate + scale dots
-        self._dot_angle += self._dot_speed
         cx = cy = S.ORB_SIZE // 2
 
-        dot_scale = 1.0
-        if self._dot_rms_active:
-            dot_scale = 0.7 + min(rms * 3, 1.0) * 0.6   # 0.7–1.3
+        # Pulse breathing (sin wave; RMS boosts amplitude during recording)
+        self._pulse_t = (self._pulse_t + S.ORB_PULSE_SPEED) % (2 * math.pi)
+        pulse_boost = S.ORB_PULSE_AMP * math.sin(self._pulse_t)
+        if self._rms_active:
+            pulse_boost += rms * 5
 
-        for i, dot_id in enumerate(self._dot_ids):
-            angle = self._dot_angle + (2 * math.pi / S.ORB_DOT_COUNT) * i
-            dx = cx + S.ORB_ORBIT_RADIUS * math.cos(angle)
-            dy = cy + S.ORB_ORBIT_RADIUS * math.sin(angle)
-            d = max(1, int((S.ORB_DOT_SIZE // 2) * dot_scale))
-            self._canvas.coords(dot_id, dx - d, dy - d, dx + d, dy + d)
-            self._canvas.itemconfig(dot_id, fill=self._accent)
+        # Update gradient circles
+        r_base = S.ORB_INNER_RADIUS + pulse_boost
+        _GRAD_RADII  = [S.ORB_INNER_RADIUS, 18, 12, 7]
+        _GRAD_WHITES = [0.0, 0.25, 0.55, 0.85]
+        for gid, r_raw, a_w in zip(self._gradient_ids, _GRAD_RADII, _GRAD_WHITES):
+            scale = r_base / S.ORB_INNER_RADIUS
+            r_g = max(2, int(r_raw * scale))
+            fill = _lerp_color(self._accent, "#FFFFFF", a_w)
+            self._canvas.coords(gid, cx - r_g, cy - r_g, cx + r_g, cy + r_g)
+            self._canvas.itemconfig(gid, fill=fill)
+
+        # Update ping rings
+        if self._ping_active:
+            span = S.ORB_PING_MAX_R - S.ORB_INNER_RADIUS
+            for i, pid in enumerate(self._ping_ids):
+                t = self._ping_phases[i]
+                r_p = int(S.ORB_INNER_RADIUS + t * span)
+                alpha = (1.0 - t) * 0.45
+                color = _lerp_color(self._TRANSPARENT, self._accent, alpha)
+                self._canvas.coords(pid, cx - r_p, cy - r_p, cx + r_p, cy + r_p)
+                self._canvas.itemconfig(pid, outline=color, fill="")
+                self._ping_phases[i] = (self._ping_phases[i] + self._ping_speed) % 1.0
+        else:
+            for pid in self._ping_ids:
+                self._canvas.itemconfig(pid, outline="")
 
     # ------------------------------------------------------------------ #
     # Orb fade in / out                                                   #
@@ -395,7 +406,8 @@ class OverlayWindow:
     def _on_hidden(self):
         if self._window:
             self._window.withdraw()
-        self._dot_angle = 0.0
+        self._ping_phases = [0.0, 0.5]
+        self._pulse_t = 0.0
         self._words.clear()
 
     # ------------------------------------------------------------------ #
