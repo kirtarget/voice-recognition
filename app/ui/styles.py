@@ -18,9 +18,8 @@ ORB_PING_MAX_R = 34           # max radius of expanding ping rings
 ORB_PULSE_AMP = 2             # breathing amplitude in pixels
 ORB_PULSE_SPEED = 0.16        # radians per tick (~2s period at 50ms/tick)
 
-# Glow rings — listed outermost first, parallel lists (radius, fill alpha)
-ORB_GLOW_RADII  = [36, 34, 32, 30, 28, 26]   # outer → inner
-ORB_GLOW_ALPHAS = [0.04, 0.07, 0.11, 0.16, 0.22, 0.30]  # opacity vs accent color
+# Smooth gradient: 1px-wide rings computed dynamically in overlay.py
+# (ORB_RADIUS → ORB_INNER_RADIUS for glow, ORB_INNER_RADIUS → 1 for body)
 
 # Bubble
 BUBBLE_RADIUS = 14

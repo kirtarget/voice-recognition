@@ -85,8 +85,10 @@ class OverlayWindow:
         # Orb window
         self._window: tk.Toplevel | None = None
         self._canvas: tk.Canvas | None = None
-        self._glow_ids: list[int] = []   # 6 concentric rings, outermost first
-        self._gradient_ids: list[int] = [] # 4 concentric fills: accent→white
+        self._glow_ids: list[int] = []     # 1px rings: r=ORB_RADIUS→ORB_INNER_RADIUS
+        self._gradient_ids: list[int] = [] # 1px rings: r=ORB_INNER_RADIUS→1 (body)
+        self._glow_radii: list[int] = []   # cached radius sequence for glow
+        self._body_radii: list[int] = []   # cached radius sequence for body
         self._ping_ids: list[int] = []     # 2 expanding ring outlines
         self._circle_id: int = 0           # kept for compat (= gradient_ids[0])
         self._highlight_id: int = 0        # unused
@@ -265,15 +267,20 @@ class OverlayWindow:
 
         cx = cy = S.ORB_SIZE // 2
 
-        # Glow rings — 6 concentric rings from outermost to just outside the main circle
+        # Outer glow — 1px rings from ORB_RADIUS down to ORB_INNER_RADIUS+1
+        # Alpha ramps via power curve: near-zero at outer, ~0.30 at inner edge
+        self._glow_radii = list(range(S.ORB_RADIUS, S.ORB_INNER_RADIUS, -1))
+        n_glow = len(self._glow_radii)
         self._glow_ids = []
-        for r, a in zip(S.ORB_GLOW_RADII, S.ORB_GLOW_ALPHAS):
-            color = _lerp_color(self._TRANSPARENT, self._accent, a)
+        for i, r in enumerate(self._glow_radii):
+            t = i / max(1, n_glow - 1)
+            alpha = 0.30 * (t ** 1.5)
+            color = _lerp_color(self._TRANSPARENT, self._accent, alpha)
             gid = canvas.create_oval(cx - r, cy - r, cx + r, cy + r,
                                      fill=color, outline="")
             self._glow_ids.append(gid)
 
-        # Ping rings — two expanding outlines, start at main circle radius
+        # Ping rings — two expanding outlines, initially invisible
         self._ping_ids = []
         r_inner = S.ORB_INNER_RADIUS
         for _ in range(2):
@@ -283,12 +290,15 @@ class OverlayWindow:
             )
             self._ping_ids.append(pid)
 
-        # Gradient main circle — 4 concentric fills from accent (outer) to near-white (inner)
-        _GRAD_RADII  = [S.ORB_INNER_RADIUS, 18, 12, 7]
-        _GRAD_WHITES = [0.0, 0.25, 0.55, 0.85]
+        # Body gradient — 1px rings from ORB_INNER_RADIUS down to 1
+        # Color: sqrt curve from accent (outer edge) to near-white (center)
+        self._body_radii = list(range(S.ORB_INNER_RADIUS, 0, -1))
+        n_body = len(self._body_radii)
         self._gradient_ids = []
-        for r_g, a_w in zip(_GRAD_RADII, _GRAD_WHITES):
-            fill = _lerp_color(self._accent, "#FFFFFF", a_w)
+        for i, r_g in enumerate(self._body_radii):
+            t = i / max(1, n_body - 1)
+            white_t = math.sqrt(t) * 0.90
+            fill = _lerp_color(self._accent, "#FFFFFF", white_t)
             gid = canvas.create_oval(cx - r_g, cy - r_g, cx + r_g, cy + r_g,
                                      fill=fill, outline="")
             self._gradient_ids.append(gid)
@@ -328,26 +338,30 @@ class OverlayWindow:
             t_ease = t * t * (3 - 2 * t)
             self._accent = _lerp_color(self._accent, self._target_accent, t_ease)
 
-        # Update glow rings
-        for gid, a in zip(self._glow_ids, S.ORB_GLOW_ALPHAS):
-            self._canvas.itemconfig(gid, fill=_lerp_color(self._TRANSPARENT, self._accent, a))
+        # Update outer glow — alpha ramp (same curve as build)
+        n_glow = len(self._glow_radii)
+        for i, gid in enumerate(self._glow_ids):
+            t = i / max(1, n_glow - 1)
+            alpha = 0.30 * (t ** 1.5)
+            self._canvas.itemconfig(gid, fill=_lerp_color(self._TRANSPARENT, self._accent, alpha))
 
         cx = cy = S.ORB_SIZE // 2
 
-        # Pulse breathing (sin wave; RMS boosts amplitude during recording)
+        # Pulse breathing
         self._pulse_t = (self._pulse_t + S.ORB_PULSE_SPEED) % (2 * math.pi)
         pulse_boost = S.ORB_PULSE_AMP * math.sin(self._pulse_t)
         if self._rms_active:
             pulse_boost += rms * 5
 
-        # Update gradient circles
+        # Update body gradient — scale all rings proportionally with pulse
         r_base = S.ORB_INNER_RADIUS + pulse_boost
-        _GRAD_RADII  = [S.ORB_INNER_RADIUS, 18, 12, 7]
-        _GRAD_WHITES = [0.0, 0.25, 0.55, 0.85]
-        for gid, r_raw, a_w in zip(self._gradient_ids, _GRAD_RADII, _GRAD_WHITES):
-            scale = r_base / S.ORB_INNER_RADIUS
-            r_g = max(2, int(r_raw * scale))
-            fill = _lerp_color(self._accent, "#FFFFFF", a_w)
+        scale = r_base / S.ORB_INNER_RADIUS
+        n_body = len(self._body_radii)
+        for i, (gid, r_raw) in enumerate(zip(self._gradient_ids, self._body_radii)):
+            t = i / max(1, n_body - 1)
+            white_t = math.sqrt(t) * 0.90
+            fill = _lerp_color(self._accent, "#FFFFFF", white_t)
+            r_g = max(1, int(r_raw * scale))
             self._canvas.coords(gid, cx - r_g, cy - r_g, cx + r_g, cy + r_g)
             self._canvas.itemconfig(gid, fill=fill)
 
