@@ -157,6 +157,7 @@ class OverlayWindow:
         words = text.split()
         if not words:
             return
+        self._ensure_bubble("")   # create bubble window if not present
         # Reset layout
         self._current_line_w = S.BUBBLE_PAD_X
         self._current_line_y = S.BUBBLE_PAD_Y
