@@ -18,6 +18,10 @@ ORB_ORBIT_RADIUS = 11         # radius of the dot orbital path
 ORB_DOT_SIZE = 4              # diameter of each orbital dot
 ORB_DOT_COUNT = 3
 
+# Glow rings — listed outermost first, parallel lists (radius, fill alpha)
+ORB_GLOW_RADII  = [36, 34, 32, 30, 28, 26]   # outer → inner
+ORB_GLOW_ALPHAS = [0.04, 0.07, 0.11, 0.16, 0.22, 0.30]  # opacity vs accent color
+
 # Bubble
 BUBBLE_RADIUS = 14
 BUBBLE_PAD_X = 14
